@@ -81,8 +81,7 @@ jobs:
             fi
 
             # 2. List PikPak files already backed up for this month
-            (rclone lsf "$DST" --files-only 2>/dev/null || true) | LC_ALL=C sort > /tmp/dst.txt
-
+            (rclone lsf "$DST" --files-only --tpslimit 2 2>/dev/null || true) | LC_ALL=C sort > /tmp/dst.txt
             # 3. Diff to find only missing files
             comm -23 /tmp/src.txt /tmp/dst.txt > /tmp/missing.txt
             MISSING_COUNT=$(wc -l < /tmp/missing.txt | tr -d ' ')
