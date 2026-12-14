@@ -71,7 +71,7 @@ jobs:
 
             SRC="scaleway:media.streamlink.cloud/thumbnails/$MONTH"
             # Matches your exact PikPak destination path
-            DST="pikpak:Downlaod/streamlink-backup/thumbnails/$MONTH"
+            DST="pikpak:Download/streamlink-backup/thumbnails/$MONTH"
 
             # 1. List Scaleway files for this month
             (rclone lsf "$SRC" --files-only --fast-list 2>/dev/null || true) | LC_ALL=C sort > /tmp/src.txt
