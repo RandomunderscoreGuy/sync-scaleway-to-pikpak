@@ -1,0 +1,122 @@
+name: Sync Scaleway to PikPak (Capped Original Files)
+
+on:
+  schedule:
+    # Daily at 20:30 UTC (02:00 AM IST)
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+    inputs:
+      max_files:
+        description: 'Max files to upload in this run'
+        required: false
+        default: '800'
+      dry_run:
+        description: 'Preview which files would upload without copying'
+        type: boolean
+        default: false
+
+concurrency:
+  group: scaleway-pikpak-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Install rclone
+        run: curl -fsSL https://rclone.org/install.sh | sudo bash
+
+      - name: Configure rclone from GitHub Secrets
+        env:
+          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          PIKPAK_USER: ${{ secrets.PIKPAK_USER }}
+          PIKPAK_PASS: ${{ secrets.PIKPAK_PASS }}
+          PIKPAK_DEVICE_ID: ${{ secrets.PIKPAK_DEVICE_ID }}
+        run: |
+          rclone config create scaleway s3 \
+            provider Scaleway \
+            access_key_id "$SCW_ACCESS_KEY" \
+            secret_access_key "$SCW_SECRET_KEY" \
+            region fr-par \
+            endpoint s3.fr-par.scw.cloud
+
+          rclone config create pikpak pikpak \
+            user "$PIKPAK_USER" \
+            pass "$PIKPAK_PASS" \
+            device_id "$PIKPAK_DEVICE_ID"
+
+      - name: Sync missing monthly files up to per-run cap
+        env:
+          INPUT_MAX_FILES: ${{ github.event_name == 'schedule' && '800' || github.event.inputs.max_files }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+
+          MAX_FILES="${INPUT_MAX_FILES:-800}"
+          REMAINING="$MAX_FILES"
+
+          # Auto-detect previous month and current month in UTC
+          THIS_MONTH=$(date -u +%Y-%m)
+          PREV_MONTH=$(date -u -d "${THIS_MONTH}-01 -1 day" +%Y-%m)
+
+          echo "Run budget: $MAX_FILES files | Checking months: $PREV_MONTH, $THIS_MONTH"
+
+          for MONTH in "$PREV_MONTH" "$THIS_MONTH"; do
+            if [ "$REMAINING" -le 0 ]; then
+              echo "Reached per-run limit ($MAX_FILES files). Remaining files will sync next run."
+              break
+            fi
+
+            SRC="scaleway:media.streamlink.cloud/thumbnails/$MONTH"
+            # Matches your exact PikPak destination path
+            DST="pikpak:Downlaod/streamlink-backup/thumbnails/$MONTH"
+
+            # 1. List Scaleway files for this month
+            (rclone lsf "$SRC" --files-only --fast-list 2>/dev/null || true) | LC_ALL=C sort > /tmp/src.txt
+            if [ ! -s /tmp/src.txt ]; then
+              echo "[$MONTH] No files in Scaleway, skipping."
+              continue
+            fi
+
+            # 2. List PikPak files already backed up for this month
+            (rclone lsf "$DST" --files-only 2>/dev/null || true) | LC_ALL=C sort > /tmp/dst.txt
+
+            # 3. Diff to find only missing files
+            comm -23 /tmp/src.txt /tmp/dst.txt > /tmp/missing.txt
+            MISSING_COUNT=$(wc -l < /tmp/missing.txt | tr -d ' ')
+
+            if [ "$MISSING_COUNT" -eq 0 ]; then
+              echo "[$MONTH] Already 100% synced."
+              continue
+            fi
+
+            # 4. Cap this batch to the remaining run budget
+            head -n "$REMAINING" /tmp/missing.txt > /tmp/batch.txt
+            BATCH_COUNT=$(wc -l < /tmp/batch.txt | tr -d ' ')
+            echo "[$MONTH] Missing: $MISSING_COUNT | Uploading now: $BATCH_COUNT"
+
+            FLAGS=(
+              --files-from /tmp/batch.txt
+              --no-traverse
+              --no-check-dest
+              --transfers 4
+              --tpslimit 2
+              --tpslimit-burst 4
+              --retries 5
+              --low-level-retries 10
+              --stats 30s
+              -v
+            )
+
+            if [ "$DRY_RUN" = "true" ]; then
+              FLAGS+=(--dry-run)
+            fi
+
+            rclone copy "$SRC" "$DST" "${FLAGS[@]}"
+
+            REMAINING=$((REMAINING - BATCH_COUNT))
+          done
+
+          echo "Done. Files processed in this run: $((MAX_FILES - REMAINING)) / $MAX_FILES"
