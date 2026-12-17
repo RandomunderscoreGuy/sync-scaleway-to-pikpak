@@ -1,9 +1,6 @@
 name: Sync Scaleway to PikPak (Capped Original Files)
 
 on:
-  schedule:
-    # Daily at 20:30 UTC (12:00 AM IST)
-    - cron: '30 18 * * *'
   workflow_dispatch:
     inputs:
       max_files:
